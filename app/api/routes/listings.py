@@ -1,0 +1,133 @@
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from geoalchemy2.shape import to_shape
+from shapely.geometry import Point
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+
+from app.core.auth import get_current_user
+from app.db.models.book import Book
+from app.db.models.listing import Listing
+from app.db.models.user import User
+from app.db.session import get_db
+from app.schemas.common import GeoPoint
+from app.schemas.listing import ListingCreate, ListingPublic
+
+from typing import Annotated
+
+from fastapi import Query
+from geoalchemy2.functions import ST_Distance, ST_DWithin, ST_MakePoint
+from sqlalchemy import cast
+from geoalchemy2 import Geography
+
+from app.db.models.listing import ListingStatus
+from app.schemas.listing import ListingNearby
+
+router = APIRouter(prefix="/listings", tags=["listings"])
+
+
+def _listing_to_public(listing: Listing) -> ListingPublic:
+    """
+    Convert a SQLAlchemy Listing to its API shape.
+    The DB stores location as a PostGIS geography blob; we unpack it to {lat, lng} here.
+    """
+    point = to_shape(listing.location)
+    return ListingPublic(
+        id=listing.id,
+        book=listing.book,
+        user=listing.user,
+        condition=listing.condition,
+        status=listing.status,
+        location=GeoPoint(lat=point.y, lng=point.x),
+        notes=listing.notes,
+        created_at=listing.created_at,
+    )
+
+
+@router.post("", response_model=ListingPublic, status_code=status.HTTP_201_CREATED)
+async def create_listing(
+    payload: ListingCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new listing for an existing book."""
+    # Confirm the book exists
+    book = await db.get(Book, payload.book_id)
+    if book is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Book not found",
+        )
+
+    # Build a PostGIS-friendly WKT point: 'POINT(lng lat)' — note the order!
+    location_wkt = f"POINT({payload.location.lng} {payload.location.lat})"
+
+    listing = Listing(
+        user_id=user.id,
+        book_id=payload.book_id,
+        condition=payload.condition,
+        location=location_wkt,
+        notes=payload.notes,
+    )
+    db.add(listing)
+    await db.commit()
+    await db.refresh(listing, attribute_names=["book", "user"])
+
+    return _listing_to_public(listing)
+
+
+@router.get("/{listing_id}", response_model=ListingPublic)
+async def get_listing(
+    listing_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Get a single listing by ID. Public — no auth required to view."""
+    listing = await db.get(Listing, listing_id)
+    if listing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Listing not found",
+        )
+    return _listing_to_public(listing)
+
+
+@router.get("/nearby/search", response_model=list[ListingNearby])
+async def listings_nearby(
+    lat: Annotated[float, Query(ge=-90, le=90, description="User's latitude")],
+    lng: Annotated[float, Query(ge=-180, le=180, description="User's longitude")],
+    radius_m: Annotated[int, Query(ge=50, le=20000, description="Search radius in meters")] = 1000,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Find listings within `radius_m` meters of (lat, lng).
+    Returns up to `limit` results, sorted by distance ascending.
+    Only 'available' listings are returned.
+    """
+    # User's location as a PostGIS geography point.
+    # ST_MakePoint takes (lng, lat) — same order trap as WKT.
+    user_point = cast(ST_MakePoint(lng, lat), Geography(srid=4326))
+
+    distance_expr = ST_Distance(Listing.location, user_point).label("distance_meters")
+
+    stmt = (
+        select(Listing, distance_expr)
+        .where(ST_DWithin(Listing.location, user_point, radius_m))
+        .where(Listing.status == ListingStatus.available)
+        .order_by(distance_expr)
+        .limit(limit)
+    )
+
+    result = await db.execute(stmt)
+    rows = result.all()
+
+    return [
+        ListingNearby(
+            **_listing_to_public(listing).model_dump(),
+            distance_meters=round(distance, 1),
+        )
+        for listing, distance in rows
+    ]

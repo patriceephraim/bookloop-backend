@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 
+from app.api.routes import listings as listings_routes
 from app.api.routes import me as me_routes
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,6 +35,7 @@ app.add_middleware(
 )
 
 app.include_router(me_routes.router, prefix="/api")
+app.include_router(listings_routes.router, prefix="/api")
 
 
 @app.get("/")

@@ -12,3 +12,4 @@ geoalchemy2==0.15.2
 pgvector==0.3.5
 python-multipart==0.0.12
 pyjwt[crypto]==2.9.0
+shapely==2.0.6
