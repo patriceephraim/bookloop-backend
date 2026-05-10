@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 
+from app.api.routes import me as me_routes
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -31,6 +32,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(me_routes.router, prefix="/api")
 
 
 @app.get("/")
