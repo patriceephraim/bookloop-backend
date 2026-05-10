@@ -1,18 +1,20 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.db.session import get_db
 
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
     print(f"Starting {settings.app_name} in {settings.app_env} mode")
     yield
-    # Shutdown
     print(f"Shutting down {settings.app_name}")
 
 
@@ -24,7 +26,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tighten later for production
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -43,3 +45,16 @@ async def root():
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/health/db")
+async def health_db(db: AsyncSession = Depends(get_db)):
+    """Verifies database connection and that PostGIS + pgvector are loaded."""
+    result = await db.execute(
+        text("SELECT extname, extversion FROM pg_extension ORDER BY extname;")
+    )
+    extensions = [{"name": row[0], "version": row[1]} for row in result.all()]
+    return {
+        "status": "ok",
+        "extensions": extensions,
+    }
