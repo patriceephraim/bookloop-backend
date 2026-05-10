@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from app.api.routes import books as books_routes
 
 from app.api.routes import listings as listings_routes
 from app.api.routes import me as me_routes
@@ -36,6 +37,7 @@ app.add_middleware(
 
 app.include_router(me_routes.router, prefix="/api")
 app.include_router(listings_routes.router, prefix="/api")
+app.include_router(books_routes.router, prefix="/api")
 
 
 @app.get("/")

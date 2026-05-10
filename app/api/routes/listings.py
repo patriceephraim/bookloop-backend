@@ -5,6 +5,7 @@ from geoalchemy2.shape import to_shape
 from shapely.geometry import Point
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.services.embedding_service import embed_query
 
 
 
@@ -130,4 +131,45 @@ async def listings_nearby(
             distance_meters=round(distance, 1),
         )
         for listing, distance in rows
+    ]
+    
+    
+@router.get("/search/semantic", response_model=list[ListingNearby])
+async def semantic_search(
+    q: Annotated[str, Query(min_length=3, max_length=300)],
+    lat: Annotated[float, Query(ge=-90, le=90)],
+    lng: Annotated[float, Query(ge=-180, le=180)],
+    radius_m: Annotated[int, Query(ge=50, le=20000)] = 5000,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Semantic search over local listings.
+    User's text query is embedded and matched against book embeddings.
+    """
+    query_vector = await embed_query(q)
+
+    user_point = cast(ST_MakePoint(lng, lat), Geography(srid=4326))
+    distance_expr = ST_Distance(Listing.location, user_point).label("distance_meters")
+    similarity_expr = Book.embedding.cosine_distance(query_vector).label("similarity")
+
+    stmt = (
+        select(Listing, distance_expr, similarity_expr)
+        .join(Book, Listing.book_id == Book.id)
+        .where(ST_DWithin(Listing.location, user_point, radius_m))
+        .where(Listing.status == ListingStatus.available)
+        .where(Book.embedding.isnot(None))
+        .order_by(similarity_expr)
+        .limit(limit)
+    )
+
+    result = await db.execute(stmt)
+    rows = result.all()
+
+    return [
+        ListingNearby(
+            **_listing_to_public(listing).model_dump(),
+            distance_meters=round(distance, 1),
+        )
+        for listing, distance, _similarity in rows
     ]
