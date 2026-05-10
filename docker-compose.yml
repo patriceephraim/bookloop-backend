@@ -1,0 +1,20 @@
+services:
+  db:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: bookloop-postgres:local
+    container_name: bookloop-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bookloop
+      POSTGRES_PASSWORD: bookloop
+      POSTGRES_DB: bookloop
+    ports:
+      - "5432:5432"
+    volumes:
+      - bookloop_pgdata:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+
+volumes:
+  bookloop_pgdata:
