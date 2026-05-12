@@ -14,3 +14,4 @@ python-multipart==0.0.12
 pyjwt[crypto]==2.9.0
 shapely==2.0.6
 voyageai==0.3.2
+Pillow>=10.0.0

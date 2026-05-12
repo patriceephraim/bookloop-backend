@@ -1,8 +1,10 @@
+import io
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from pydantic import BaseModel
+from PIL import Image as PILImage
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.services.embedding_service import embed_document
 
 from app.core.auth import get_current_user
 from app.db.models.book import Book
@@ -11,58 +13,110 @@ from app.db.session import get_db
 from app.schemas.book import BookPublic
 from app.services import google_books
 from app.services.ai_service import identify_book_from_image
+from app.services.embedding_service import embed_document
 
 router = APIRouter(prefix="/books", tags=["books"])
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
-ALLOWED_MEDIA_TYPES = {"image/jpeg", "image/png", "image/webp"}
+ALLOWED_MEDIA_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
 
 
 class IdentifyResponse(BaseModel):
-    """Response from the photo-identify endpoint."""
     book: BookPublic
     confidence: str
-    new_book: bool  # True if we just created this Book row, False if it already existed
+    new_book: bool
 
 
-@router.post("/identify", response_model=IdentifyResponse)
+class BookCreateManual(BaseModel):
+    title: str = Field(..., min_length=1, max_length=500)
+    author: str = Field(..., min_length=1, max_length=300)
+
+
+def _sniff_content_type(image_bytes: bytes, filename: str, declared: str | None) -> str:
+    """Best-effort content type from magic bytes, filename, or declared type."""
+    if image_bytes[:4] == b'\xff\xd8\xff\xe0' or image_bytes[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if image_bytes[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if image_bytes[:4] in (b'ftyp', b'\x00\x00\x00\x18') or b'ftyp' in image_bytes[:12]:
+        return 'image/heic'
+    if image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
+        return 'image/webp'
+    # Fall back to declared or filename
+    if declared and declared in ALLOWED_MEDIA_TYPES:
+        return declared
+    fn = (filename or '').lower()
+    if fn.endswith(('.jpg', '.jpeg')): return 'image/jpeg'
+    if fn.endswith('.png'): return 'image/png'
+    if fn.endswith(('.heic', '.heif')): return 'image/heic'
+    if fn.endswith('.webp'): return 'image/webp'
+    return 'image/jpeg'  # default assumption
+
+
+def _to_jpeg(image_bytes: bytes, media_type: str) -> tuple[bytes, str]:
+    """Convert HEIC/HEIF → JPEG using Pillow. Pass through everything else."""
+    if media_type not in ('image/heic', 'image/heif'):
+        return image_bytes, media_type
+    try:
+        img = PILImage.open(io.BytesIO(image_bytes)).convert('RGB')
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG', quality=85)
+        return buf.getvalue(), 'image/jpeg'
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail='HEIC conversion failed — please use the camera directly or pick a JPEG/PNG image.',
+        )
+
+
+@router.post('/create', response_model=BookPublic, status_code=status.HTTP_201_CREATED)
+async def create_book_manual(
+    payload: BookCreateManual,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a book entry manually — used as fallback when photo scan fails."""
+    book = Book(title=payload.title, author=payload.author or 'Unknown')
+    db.add(book)
+    await db.commit()
+    await db.refresh(book)
+    return book
+
+
+@router.post('/identify', response_model=IdentifyResponse)
 async def identify_book(
     image: UploadFile = File(...),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Photograph -> identified book.
-
-    Pipeline:
-      1. Read the uploaded image bytes
-      2. Ask Claude (vision) to extract title + author + ISBN
-      3. Look up canonical metadata in Google Books
-      4. Insert into our books table if it doesn't exist yet, else return the existing row
-    """
-    if image.content_type not in ALLOWED_MEDIA_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=f"Unsupported image type. Allowed: {sorted(ALLOWED_MEDIA_TYPES)}",
-        )
-
     image_bytes = await image.read()
     if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail='Image too large (max 10 MB)')
+
+    # Detect real content type from bytes — don't trust what the client claims
+    content_type = _sniff_content_type(image_bytes, image.filename or '', image.content_type)
+
+    if content_type not in ALLOWED_MEDIA_TYPES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Image too large (max 10 MB)",
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Unsupported image type '{content_type}'. Use JPEG, PNG, WebP, or HEIC.",
         )
 
-    # Step 1: Claude vision identifies the book
-    identified = await identify_book_from_image(image_bytes, image.content_type)
-    if identified.confidence == "low" or not identified.title:
+    # Convert HEIC → JPEG so Claude can read it
+    image_bytes, content_type = _to_jpeg(image_bytes, content_type)
+
+    # Step 1: Claude vision — accept any confidence, we pre-fill and let user correct
+    identified = await identify_book_from_image(image_bytes, content_type)
+    if not identified.title:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Could not identify a book in the image. Try a clearer photo of the cover.",
+            detail='Could not identify a book in the image. Try a clearer photo of the cover.',
         )
 
-    # Step 2: Google Books for canonical metadata
-    canonical = await google_books.best_match(identified.title, identified.author)
+    # Step 2: Google Books for canonical metadata (skip if low confidence to avoid bad lookups)
+    canonical = None
+    if identified.confidence in ('high', 'medium'):
+        canonical = await google_books.best_match(identified.title, identified.author)
 
     isbn = (canonical.isbn if canonical else None) or identified.isbn
     title = canonical.title if canonical else identified.title
@@ -70,7 +124,7 @@ async def identify_book(
     cover_url = canonical.cover_url if canonical else None
     description = canonical.description if canonical else None
 
-    # Step 3: De-duplicate via ISBN if available
+    # Step 3: De-duplicate by ISBN
     book: Book | None = None
     new_book = False
 
@@ -79,13 +133,11 @@ async def identify_book(
         book = result.scalar_one_or_none()
 
     if book is None:
-        # Generate an embedding so this book is searchable semantically
         embedding = None
         if description:
             try:
                 embedding = await embed_document(description)
             except Exception:
-                # Don't fail book creation if Voyage hiccups — we can backfill later
                 pass
 
         book = Book(

@@ -48,6 +48,17 @@ def _listing_to_public(listing: Listing) -> ListingPublic:
     )
 
 
+@router.get("/mine", response_model=list[ListingPublic])
+async def get_my_listings(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return all listings owned by the current user."""
+    stmt = select(Listing).where(Listing.user_id == user.id).order_by(Listing.created_at.desc())
+    result = await db.execute(stmt)
+    return [_listing_to_public(listing) for listing in result.scalars().all()]
+
+
 @router.post("", response_model=ListingPublic, status_code=status.HTTP_201_CREATED)
 async def create_listing(
     payload: ListingCreate,
