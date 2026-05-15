@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from geoalchemy2.shape import to_shape
+from geoalchemy2.shape import from_shape, to_shape
 from shapely.geometry import Point
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,19 +74,18 @@ async def create_listing(
             detail="Book not found",
         )
 
-    # Build a PostGIS-friendly WKT point: 'POINT(lng lat)' — note the order!
-    location_wkt = f"POINT({payload.location.lng} {payload.location.lat})"
-
     listing = Listing(
         user_id=user.id,
         book_id=payload.book_id,
         condition=payload.condition,
-        location=location_wkt,
+        location=from_shape(Point(payload.location.lng, payload.location.lat), srid=4326),
         notes=payload.notes,
     )
     db.add(listing)
     await db.commit()
-    await db.refresh(listing, attribute_names=["book", "user"])
+    # Refresh ALL attributes — without this, listing.location is still the Python
+    # object we passed in, not the WKBElement GeoAlchemy2 returns from the DB.
+    await db.refresh(listing)
 
     return _listing_to_public(listing)
 

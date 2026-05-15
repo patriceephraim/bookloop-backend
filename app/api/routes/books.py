@@ -1,9 +1,10 @@
 import io
+import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from PIL import Image as PILImage
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -16,6 +17,7 @@ from app.services.ai_service import identify_book_from_image
 from app.services.embedding_service import embed_document
 
 router = APIRouter(prefix="/books", tags=["books"])
+logger = logging.getLogger(__name__)
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_MEDIA_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
@@ -76,7 +78,20 @@ async def create_book_manual(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a book entry manually — used as fallback when photo scan fails."""
-    book = Book(title=payload.title, author=payload.author or 'Unknown')
+    title = payload.title.strip()
+    author = (payload.author or 'Unknown').strip()
+
+    result = await db.execute(
+        select(Book).where(
+            func.lower(Book.title) == title.lower(),
+            func.lower(Book.author) == author.lower(),
+        )
+    )
+    existing = result.scalar_one_or_none()
+    if existing:
+        return existing
+
+    book = Book(title=title, author=author)
     db.add(book)
     await db.commit()
     await db.refresh(book)
@@ -113,10 +128,18 @@ async def identify_book(
             detail='Could not identify a book in the image. Try a clearer photo of the cover.',
         )
 
-    # Step 2: Google Books for canonical metadata (skip if low confidence to avoid bad lookups)
+    # Step 2: Google Books for canonical metadata — optional enrichment only.
+    # Rate-limits (429) and any other HTTP/network errors are non-fatal: we fall
+    # back to Claude's detected data and still return a usable book to the client.
     canonical = None
     if identified.confidence in ('high', 'medium'):
-        canonical = await google_books.best_match(identified.title, identified.author)
+        try:
+            canonical = await google_books.best_match(identified.title, identified.author)
+        except Exception as exc:
+            logger.warning(
+                "[identify] Google Books enrichment failed (%s: %s); proceeding with Claude data",
+                type(exc).__name__, exc,
+            )
 
     isbn = (canonical.isbn if canonical else None) or identified.isbn
     title = canonical.title if canonical else identified.title
@@ -124,12 +147,21 @@ async def identify_book(
     cover_url = canonical.cover_url if canonical else None
     description = canonical.description if canonical else None
 
-    # Step 3: De-duplicate by ISBN
+    # Step 3: De-duplicate — ISBN first, then case-insensitive title+author fallback
     book: Book | None = None
     new_book = False
 
     if isbn:
         result = await db.execute(select(Book).where(Book.isbn == isbn))
+        book = result.scalar_one_or_none()
+
+    if book is None:
+        result = await db.execute(
+            select(Book).where(
+                func.lower(Book.title) == title.lower(),
+                func.lower(Book.author) == author.lower(),
+            )
+        )
         book = result.scalar_one_or_none()
 
     if book is None:

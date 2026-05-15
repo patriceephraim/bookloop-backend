@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     # External APIs
     google_books_base_url: str = "https://www.googleapis.com/books/v1"
+    google_books_api_key: str = ""
 
     @property
     def is_production(self) -> bool:

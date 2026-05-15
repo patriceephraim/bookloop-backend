@@ -50,14 +50,14 @@ DEMO_BOOKS = [
     },
 ]
 
-# Scattered within ~600m of the centre of Glebe, Ottawa
+# Scattered within ~500m of the user's actual location for testing
 LOCATIONS = [
-    {"lat": 45.4185, "lng": -75.6973, "condition": "good"},
-    {"lat": 45.4197, "lng": -75.6958, "condition": "like_new"},
-    {"lat": 45.4172, "lng": -75.6991, "condition": "good"},
-    {"lat": 45.4203, "lng": -75.6980, "condition": "worn"},
-    {"lat": 45.4162, "lng": -75.6955, "condition": "like_new"},
-    {"lat": 45.4190, "lng": -75.7001, "condition": "good"},
+    {"lat": 45.44247, "lng": -75.66455, "condition": "good"},
+    {"lat": 45.44320, "lng": -75.66200, "condition": "like_new"},
+    {"lat": 45.44120, "lng": -75.66600, "condition": "good"},
+    {"lat": 45.44400, "lng": -75.66550, "condition": "worn"},
+    {"lat": 45.44150, "lng": -75.66300, "condition": "like_new"},
+    {"lat": 45.44280, "lng": -75.66800, "condition": "good"},
 ]
 
 SEED_CLERK_ID = "demo_seed_investor"

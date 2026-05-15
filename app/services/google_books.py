@@ -26,6 +26,10 @@ class GoogleBooksMatch:
             info.get("imageLinks", {}).get("thumbnail")
             or info.get("imageLinks", {}).get("smallThumbnail")
         )
+        # Google Books serves cover images over http://. iOS App Transport Security
+        # blocks insecure image loads, so rewrite to https:// before storing.
+        if self.cover_url and self.cover_url.startswith("http://"):
+            self.cover_url = self.cover_url.replace("http://", "https://", 1)
 
     @property
     def author_str(self) -> str:
@@ -36,22 +40,35 @@ async def search_books(query: str, max_results: int = 5) -> list[GoogleBooksMatc
     """Search Google Books by free-text query. Returns up to `max_results` matches."""
     url = f"{settings.google_books_base_url}/volumes"
     params = {"q": query, "maxResults": max_results, "printType": "books"}
+    if settings.google_books_api_key:
+        params["key"] = settings.google_books_api_key
 
     async with httpx.AsyncClient(timeout=10.0) as http:
         response = await http.get(url, params=params)
         response.raise_for_status()
         data = response.json()
-
     return [GoogleBooksMatch(item) for item in data.get("items", [])]
 
 
-async def best_match(title: str, author: str) -> GoogleBooksMatch | None:
-    """Find the most likely Google Books match for a title + author."""
-    query = f'intitle:"{title}" inauthor:"{author}"'
-    matches = await search_books(query, max_results=3)
-    if matches:
-        return matches[0]
+def _score(match: GoogleBooksMatch) -> int:
+    """Rank a match: prefer entries with cover, description, and ISBN."""
+    score = 0
+    if match.cover_url:
+        score += 10
+    if match.description:
+        score += 5
+    if match.isbn:
+        score += 3
+    return score
 
-    # Fallback: free-text search
-    matches = await search_books(f"{title} {author}", max_results=3)
-    return matches[0] if matches else None
+
+async def best_match(title: str, author: str) -> GoogleBooksMatch | None:
+    """Find the richest Google Books match for a title + author."""
+    query = f'intitle:"{title}" inauthor:"{author}"'
+    matches = await search_books(query, max_results=5)
+    if not matches:
+        # Fallback: free-text search
+        matches = await search_books(f"{title} {author}", max_results=5)
+    if not matches:
+        return None
+    return max(matches, key=_score)

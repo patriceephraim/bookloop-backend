@@ -14,6 +14,8 @@ class UserUpdate(BaseModel):
     """Partial update — all fields optional."""
     username: str | None = Field(None, min_length=2, max_length=50)
     avatar_url: str | None = Field(None, max_length=500)
+    home_lat: float | None = Field(None)
+    home_lng: float | None = Field(None)
 
 
 class UserPublic(BaseModel):
@@ -27,4 +29,6 @@ class UserPublic(BaseModel):
 
 class UserMe(UserPublic):
     """Extended profile shown only to the user themselves."""
+    home_lat: float | None = None
+    home_lng: float | None = None
     created_at: datetime

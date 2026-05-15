@@ -26,6 +26,10 @@ async def update_me(
         user.username = payload.username
     if payload.avatar_url is not None:
         user.avatar_url = payload.avatar_url
+    if payload.home_lat is not None:
+        user.home_lat = payload.home_lat
+    if payload.home_lng is not None:
+        user.home_lng = payload.home_lng
 
     try:
         await db.commit()
