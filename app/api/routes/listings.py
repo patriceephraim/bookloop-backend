@@ -30,6 +30,12 @@ from app.schemas.listing import ListingNearby
 router = APIRouter(prefix="/listings", tags=["listings"])
 
 
+# Cosine distance threshold for semantic search results.
+# voyage-3 normalized embeddings: ~0.2-0.4 = strong match, ~0.4-0.6 = decent,
+# >0.6 = noise. Adjust if results feel too strict or too loose.
+SEMANTIC_THRESHOLD = 0.7
+
+
 def _listing_to_public(listing: Listing) -> ListingPublic:
     """
     Convert a SQLAlchemy Listing to its API shape.
@@ -142,8 +148,8 @@ async def listings_nearby(
         )
         for listing, distance in rows
     ]
-    
-    
+
+
 @router.get("/search/semantic", response_model=list[ListingNearby])
 async def semantic_search(
     q: Annotated[str, Query(min_length=3, max_length=300)],
@@ -156,6 +162,7 @@ async def semantic_search(
     """
     Semantic search over local listings.
     User's text query is embedded and matched against book embeddings.
+    Filters out results above SEMANTIC_THRESHOLD cosine distance to keep noise out.
     """
     query_vector = await embed_query(q)
 
@@ -169,6 +176,7 @@ async def semantic_search(
         .where(ST_DWithin(Listing.location, user_point, radius_m))
         .where(Listing.status == ListingStatus.available)
         .where(Book.embedding.isnot(None))
+        .where(similarity_expr < SEMANTIC_THRESHOLD)
         .order_by(similarity_expr)
         .limit(limit)
     )
